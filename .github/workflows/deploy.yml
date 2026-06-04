@@ -4,8 +4,11 @@ on:
   push:
     branches: ["main"]
 
+env:
+  SERVICE: tictactoe
+
 jobs:
-  build-and-deploy:
+  build-and-push:
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -14,19 +17,30 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Set image name (lowercase)
-        run: echo "IMAGE_NAME=ghcr.io/${GITHUB_REPOSITORY,,}" >> $GITHUB_ENV
-
       - uses: docker/setup-buildx-action@v3
+
       - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - run: |
-          docker build -t $IMAGE_NAME:latest .
-          docker push $IMAGE_NAME:latest
+      - uses: docker/build-push-action@v5
+        with:
+          context: .
+          push: true
+          tags: |
+            ghcr.io/bxota/tic-tac-toe:latest
+            ghcr.io/bxota/tic-tac-toe:sha-${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+  deploy:
+    needs: build-and-push
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
 
       - name: Copy docker-compose to VPS
         uses: appleboy/scp-action@v0.1.7
@@ -35,15 +49,13 @@ jobs:
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
           source: "deploy/docker-compose.yml"
-          target: /opt/tictactoe
+          target: /opt/${{ env.SERVICE }}
           strip_components: 1
 
-      - uses: appleboy/ssh-action@v1.0.3
+      - name: Trigger infra deploy
+        uses: peter-evans/repository-dispatch@v3
         with:
-          host: ${{ secrets.VPS_HOST }}
-          username: ${{ secrets.VPS_USER }}
-          key: ${{ secrets.VPS_SSH_KEY }}
-          script: |
-            cd /opt/tictactoe
-            docker compose pull
-            docker compose up -d
+          token: ${{ secrets.INFRA_DISPATCH_TOKEN }}
+          repository: Bxota/caddy-vps
+          event-type: deploy
+          client-payload: '{"service": "${{ env.SERVICE }}", "doppler": "false"}'
